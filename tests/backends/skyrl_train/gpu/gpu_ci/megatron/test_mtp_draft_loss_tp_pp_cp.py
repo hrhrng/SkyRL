@@ -121,6 +121,10 @@ ATTENTION_BACKENDS = (AttnBackend.fused, AttnBackend.flash)
 # fused_triton_block_sparse is the fused LM head's triton_block_sparse backend, which scores only the draft mask's rows
 # (the padding microbatches have none, the packed segments' tails and padding drop out).
 DISTRIBUTION_RUNS = (("logits", None), ("fused_triton", None), ("fused_triton_block_sparse", None), ("logits", VOCAB))
+# The teacher is the policy at temperature 1, so a step at another temperature must give the same draft loss: the
+# materialized logits are divided by the temperature in place and scaled back, the fused hidden states never scaled.
+TEMPERATURE = 0.7
+TEMPERATURE_HEADS = ("logits", "fused_triton", "fused_triton_block_sparse")
 
 _te_core_attention = TEDotProductAttention.forward
 
@@ -169,8 +173,9 @@ def _mtp_params(chunks: list, ckpt_dir: str) -> dict:
     }
 
 
-def _distribution_case(split: str, head: str, topk) -> str:
-    return f"distribution/{split}/{head}" + (f"/topk{topk}" if topk else "")
+def _distribution_case(split: str, head: str, topk=None, temperature: float = 1.0) -> str:
+    case = f"distribution/{split}/{head}" + (f"/topk{topk}" if topk else "")
+    return case + (f"/temperature{temperature}" if temperature != 1.0 else "")
 
 
 def _trainer_cfg(head: str, chunk: int, loss_type: MTPLossType = MTPLossType.HARD_LABEL, topk=None):
@@ -257,6 +262,7 @@ def _train_step(
     loss_type=MTPLossType.HARD_LABEL,
     topk=None,
     scale_grads=None,
+    temperature=1.0,
 ):
     """One ``forward_backward_mini_batch`` and the grad sync ``optim_step`` runs, compared with the reference.
 
@@ -278,7 +284,9 @@ def _train_step(
 
     draft_loss.mtp_action_aligned = align_spy
     try:
-        metrics = wrapper.forward_backward_mini_batch(micros, seq_len=SEQ, micro_batch_size=micros[0].batch_size)
+        metrics = wrapper.forward_backward_mini_batch(
+            micros, seq_len=SEQ, micro_batch_size=micros[0].batch_size, temperature=temperature
+        )
     finally:
         draft_loss.mtp_action_aligned = orig_align
     wrapper.run_pending_grad_sync()
@@ -308,7 +316,7 @@ def _train_step(
         ddp.zero_grad_buffer()
     # The worker's reduction: over its real microbatches, then over the DP group.
     real = [m for m, mb in zip(metrics, micros) if not mb.is_padding_batch]
-    keys = [k for k in ("mtp_loss", "mtp_kl_loss") if k in real[0]]
+    keys = [k for k in ("mtp_loss", "mtp_kl_loss", "final_loss") if k in real[0]]
     status = reduce_metrics({k: [m[k] for m in real] for k in keys}, sum_loss_metrics=True)
     dp_group = mpu.get_data_parallel_group(with_context_parallel=False)
     strategy = MegatronStrategy(trainer_cfg.policy.megatron_config)
@@ -317,6 +325,7 @@ def _train_step(
     r = dict(
         loss=loss,
         kl=reduced.get("mtp_kl_loss"),
+        final_loss=reduced["final_loss"],
         loss_abs_diff=abs(loss - ref_loss),
         norms={k: v**0.5 for k, v in sq.items()},
         mtp_grad_max_rel_diff=max_rel,
@@ -405,7 +414,7 @@ def compare_training_step_vs_native(ckpt_dir: str, attention_backend, cases=CASE
                 for chunk in CHUNKS
             }
             results |= {
-                _distribution_case(split, head, topk): dist_step(
+                _distribution_case(split, head, topk, temperature): dist_step(
                     ddps,
                     chunks,
                     split,
@@ -416,10 +425,14 @@ def compare_training_step_vs_native(ckpt_dir: str, attention_backend, cases=CASE
                     dist_ref_grads,
                     topk=topk,
                     scale_grads=ref_grads,
+                    temperature=temperature,
                 )[0]
                 for case_layout, split in cases
                 if case_layout == layout
-                for head, topk in DISTRIBUTION_RUNS
+                for head, topk, temperature in (
+                    *((head, topk, 1.0) for head, topk in DISTRIBUTION_RUNS),
+                    *((head, None, TEMPERATURE) for head in TEMPERATURE_HEADS),
+                )
             }
         except Exception as e:
             e.add_note(f"at (TP, PP, CP, VPP) = {layout}, rank {torch.distributed.get_rank()}")
@@ -529,19 +542,34 @@ def test_mtp_hard_label_training_step_gradient_reaches_only_the_head(training_st
 )
 def test_mtp_distribution_training_step_matches_its_tp1_step(training_step, layout, split, head, topk):
     """The distribution draft loss reproduces its TP = PP = CP = 1 whole-batch step: the mtp_loss metric, its KL part
-    (reduced as the worker does; the top-k form logs none) and each rank's MTP gradient shard.
+    (the top-k form logs none), final_loss (all reduced as the worker does) and each rank's MTP gradient shard.
 
     The soft target's gradient (q - p) is about 10x smaller than the hard label's (q - onehot), so its error is
     measured on the hard-label reference gradient's scale, where CP's fp16 attention noise is the same for both losses.
     """
+    _check_distribution_step(training_step, layout, split, _distribution_case(split, head, topk), logs_kl=not topk)
+
+
+@pytest.mark.megatron
+@pytest.mark.parametrize("layout,split", CASES, ids=lambda x: _layout_id(x) if isinstance(x, tuple) else x)
+@pytest.mark.parametrize("head", TEMPERATURE_HEADS)
+def test_mtp_distribution_training_step_does_not_depend_on_the_temperature(training_step, layout, split, head):
+    """At ``TEMPERATURE`` every MTP output path still reproduces the reference step, which runs at temperature 1."""
+    _check_distribution_step(training_step, layout, split, _distribution_case(split, head, temperature=TEMPERATURE))
+
+
+def _check_distribution_step(training_step, layout, split, case: str, logs_kl: bool = True):
     ref = training_step[0]["distribution_reference"]
     assert 0.0 < ref["kl"] < ref["loss"], ref
+    # The advantages are zero, so the weighted draft loss is all of final_loss.
+    assert ref["final_loss"] == pytest.approx(0.25 * ref["loss"], abs=1e-6), ref
     _, _, grad_tol = _hard_label_tolerances(layout, split)
     for rank, res in enumerate(training_step):
-        r = res[layout]["cases"][_distribution_case(split, head, topk)]
+        r = res[layout]["cases"][case]
         # The loss matches to ~1e-6 at every layout, CP included.
         assert r["loss_abs_diff"] < 1e-5, (rank, r)
-        assert r["kl"] is None if topk else abs(r["kl"] - ref["kl"]) < 1e-5, (rank, r)
+        assert abs(r["kl"] - ref["kl"]) < 1e-5 if logs_kl else r["kl"] is None, (rank, r)
+        assert abs(r["final_loss"] - ref["final_loss"]) < 1e-5, (rank, r)
         if res[layout]["owns_mtp"]:
             assert r["norms"]["mtp"] > 0, (rank, r)
             assert r["mtp_grad_l2_diff_vs_scale"] < grad_tol, (rank, r)

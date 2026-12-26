@@ -1106,6 +1106,11 @@ class MegatronModelWrapper:
             if draft_loss is not None:
                 loss = loss + mtp_loss_weight * draft_loss * grad_sum_correction_factor
             unscaled_loss = loss / grad_sum_correction_factor
+            final_loss = unscaled_loss.detach()
+            if "mtp_loss" in draft_metrics:
+                # The distribution draft loss is this CP rank's share, and the worker logs one CP rank's metrics: log
+                # the sum over the CP group. ``loss`` keeps the share, because the gradient sync adds the shares.
+                final_loss = final_loss + mtp_loss_weight * (draft_metrics["mtp_loss"] - draft_loss.detach())
 
             # Build per-sequence loss_fn_outputs with logprobs.
             batch_size = action_log_probs.shape[0]
@@ -1128,7 +1133,7 @@ class MegatronModelWrapper:
                 )
 
             metrics = {
-                "final_loss": unscaled_loss.detach().item(),
+                "final_loss": final_loss.item(),
                 "policy_loss": policy_loss.detach().item(),
                 "policy_entropy": entropy.detach().item(),
                 "policy_kl": kl_loss.detach().item(),
