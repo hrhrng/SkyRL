@@ -60,6 +60,7 @@ class ServerGroup:
         mooncake_bootstrap_base_port: int = 50052,
         server_actor_cls: Optional[Type[ServerActorProtocol]] = None,
         use_expandable_segments: bool = False,
+        placement_group_timeout_s: Optional[float] = None,
         **server_actor_kwargs: Any,
     ):
         """
@@ -84,6 +85,8 @@ class ServerGroup:
                 server_idx to start searching for a free port.
             server_actor_cls: Server actor class implementing
                 ServerActorProtocol. Defaults to VLLMServerActor.
+            placement_group_timeout_s: Fail ``start`` if the internal placement
+                group is not ready within this many seconds. None waits indefinitely.
             **server_actor_kwargs: Additional keyword arguments to pass to the server actor class.
         """
         from skyrl.backends.skyrl_train.inference_servers.vllm_server_actor import (
@@ -116,8 +119,7 @@ class ServerGroup:
         self._mooncake_bootstrap_base_port = mooncake_bootstrap_base_port
         self._pool: Optional[ServerActorPool] = None
         self._internal_pg: Optional[PlacementGroup] = None
-        # Set by recreate(); None waits for the placement group indefinitely.
-        self._placement_group_timeout_s: Optional[float] = None
+        self._placement_group_timeout_s = placement_group_timeout_s
         self._server_actor_kwargs = server_actor_kwargs
         self._use_expandable_segments = use_expandable_segments
         self._external_pg = placement_group
@@ -297,9 +299,7 @@ class ServerGroup:
         """
         if self._external_pg is not None:
             raise ValueError("Only server groups with an internal placement group can be recreated.")
-        replacement = ServerGroup(**self._init_kwargs)
-        replacement._placement_group_timeout_s = placement_group_timeout_s
-        return replacement
+        return ServerGroup(**self._init_kwargs, placement_group_timeout_s=placement_group_timeout_s)
 
     def shutdown(self, timeout_s: Optional[float] = None) -> None:
         """Shutdown all servers; see :meth:`ServerActorPool.shutdown` for ``timeout_s``."""

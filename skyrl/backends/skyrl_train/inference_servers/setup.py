@@ -248,6 +248,8 @@ def create_inference_servers(
                 placement_group_bundle_offset=(
                     0 if fault_tolerant else i * gpus_per_server * ie_cfg.data_parallel_size
                 ),
+                # Bounds the per-group placement group of fault-tolerant rollouts.
+                placement_group_timeout_s=SKYRL_RAY_PG_TIMEOUT_IN_S,
                 enable_ray_prometheus_stats=ie_cfg.enable_ray_prometheus_stats,
                 use_expandable_segments=ie_cfg.use_expandable_segments,
             )

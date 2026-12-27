@@ -31,5 +31,18 @@ def test_shutdown_kills_every_actor_even_if_one_fails_or_hangs():
     ServerActorPool(actors).shutdown(timeout_s=2)
 
     for actor in actors:
-        with pytest.raises(ray.exceptions.RayActorError):
-            ray.get(actor.ping.remote(), timeout=30)
+        _wait_until_dead(actor)
+
+
+def _wait_until_dead(actor, timeout_s: float = 30) -> None:
+    """``ray.kill`` is asynchronous: a call made right after it can still run."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            ray.get(actor.ping.remote(), timeout=5)
+        except ray.exceptions.RayActorError:
+            return
+        except ray.exceptions.GetTimeoutError:
+            pass
+        time.sleep(0.1)
+    pytest.fail(f"{actor} still alive {timeout_s}s after shutdown")

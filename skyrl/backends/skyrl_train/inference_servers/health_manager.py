@@ -310,14 +310,18 @@ class ServerHealthManager:
             raise self._fatal_error
 
     def _fail_group(self, server_group_id: int) -> None:
-        self._count_failure(f"Inference server group {server_group_id} failed")
-        logger.error(f"ServerHealthManager: replacing group {server_group_id} (failure {self._num_failures})")
+        # Drop and shut down the group even past the failure budget, so a hung group
+        # cannot hold rollouts until the run fails at the next weight sync.
         self._deregister(server_group_id)
-        thread = threading.Thread(
-            target=self._restart, args=(server_group_id,), name=f"restore-group-{server_group_id}", daemon=True
-        )
-        self._restore_threads[server_group_id] = thread
-        thread.start()
+        try:
+            self._count_failure(f"Inference server group {server_group_id} failed")
+            logger.error(f"ServerHealthManager: replacing group {server_group_id} (failure {self._num_failures})")
+        finally:
+            thread = threading.Thread(
+                target=self._restart, args=(server_group_id,), name=f"restore-group-{server_group_id}", daemon=True
+            )
+            self._restore_threads[server_group_id] = thread
+            thread.start()
 
     def _deregister(self, server_group_id: int) -> None:
         """Deregister all servers of the group from the router and the inference client.
@@ -345,7 +349,7 @@ class ServerHealthManager:
         self._shutdown_quietly(old)
         start = time.monotonic()
         while True:
-            if self._stop_event.is_set():
+            if self._stop_event.is_set() or self._fatal_error is not None:
                 return
             replacement = None
             try:

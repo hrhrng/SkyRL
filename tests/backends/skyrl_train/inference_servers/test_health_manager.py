@@ -156,11 +156,16 @@ def test_only_probe_timeouts_are_debounced(reason):
 
 
 def test_failures_beyond_budget_are_fatal():
+    """The group over the budget is still dropped and shut down, but not replaced."""
     unhealthy = HealthResult(ServerHealth.UNHEALTHY, "unreachable")
-    manager, _, _, _, _ = make_manager({"http://a:8000": unhealthy, "http://b:8000": unhealthy})
+    manager, groups, client, _, router_calls = make_manager({"http://a:8000": unhealthy, "http://b:8000": unhealthy})
     with pytest.raises(RuntimeError, match="max_failures_to_handle"):
         poll(manager)
     wait_restores(manager)
+    assert client.server_urls == []
+    assert ("/remove_worker", "http://b:8001") in router_calls
+    assert groups[0].shut_down and groups[1].shut_down
+    assert manager._server_groups[1].group is groups[1], "not replaced"
 
 
 @pytest.mark.asyncio
@@ -458,12 +463,14 @@ def test_group_result_is_its_worst_server():
 
 
 class _SyncManager:
-    def __init__(self, replacement_joins: bool):
+    def __init__(self, replacement_joins: bool, pre_delay_s: float = 0.0):
         self.replacement_joins = replacement_joins
+        self.pre_delay_s = pre_delay_s
         self.calls = []
 
     async def pre_weight_sync(self):
         self.calls.append("pre")
+        await asyncio.sleep(self.pre_delay_s)
         return self.replacement_joins
 
     async def post_weight_sync(self):
@@ -472,14 +479,17 @@ class _SyncManager:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "weight_sync_timeout_s, replacement_joins, times_out",
+    "weight_sync_timeout_s, replacement_joins, pre_delay_s, sync_delay_s, times_out",
     [
-        pytest.param(None, False, True, id="default-budget"),
-        pytest.param(None, True, False, id="replacement-catching-up-is-not-bounded"),
-        pytest.param(3600.0, False, False, id="user-timeout-is-used-instead"),
+        pytest.param(None, False, 0.0, 0.3, True, id="default-budget"),
+        pytest.param(None, True, 0.0, 0.3, False, id="replacement-catching-up-is-not-bounded"),
+        pytest.param(None, True, 0.3, 0.0, True, id="server-update-is-bounded"),
+        pytest.param(3600.0, False, 0.0, 0.3, False, id="user-timeout-is-used-instead"),
     ],
 )
-async def test_weight_sync_budget(monkeypatch, weight_sync_timeout_s, replacement_joins, times_out):
+async def test_weight_sync_budget(
+    monkeypatch, weight_sync_timeout_s, replacement_joins, pre_delay_s, sync_delay_s, times_out
+):
     """Without trainer.weight_sync_timeout_s a hung sync fails the run instead of blocking it, except
     for the sync in which a replacement joins, which may first replay many weight versions."""
     from skyrl.backends.skyrl_train.inference_servers import health_manager
@@ -489,13 +499,13 @@ async def test_weight_sync_budget(monkeypatch, weight_sync_timeout_s, replacemen
     monkeypatch.setattr(health_manager, "WEIGHT_SYNC_TIMEOUT_S", 0.05)
 
     async def slow_sync():
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(sync_delay_s)
 
     trainer = object.__new__(RayPPOTrainer)
     trainer.cfg = SimpleNamespace(trainer=SimpleNamespace(weight_sync_timeout_s=weight_sync_timeout_s))
     trainer.global_step = 1
     trainer.dispatch = SimpleNamespace(save_weights_for_sampler=slow_sync)
-    trainer.server_health_manager = _SyncManager(replacement_joins)
+    trainer.server_health_manager = _SyncManager(replacement_joins, pre_delay_s)
 
     if times_out:
         with pytest.raises(WeightSyncTimeoutError):
