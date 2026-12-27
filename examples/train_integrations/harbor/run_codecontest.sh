@@ -29,6 +29,16 @@ EXPORTS_DIR="$STORAGE_ROOT/exports"
 LOG_DIR="$STORAGE_ROOT/logs"
 
 #-----------------------
+# Sandbox setup
+#-----------------------
+# Sandbox size and agent time limit. Harbor uses them for every task, train and eval, in place of the
+# task's own values; set one to null to use each task's own.
+SANDBOX_CPUS=1
+SANDBOX_MEMORY_MB=1024
+SANDBOX_STORAGE_MB=1024
+AGENT_TIMEOUT_SEC=1200
+
+#-----------------------
 # Training setup
 #-----------------------
 N_SAMPLES_PER_PROMPT=8
@@ -61,20 +71,17 @@ ENABLE_RATE_LIMITING=true  # Enable rate/concurrency limiting for trajectory sub
 TRAJECTORIES_PER_SECOND=5  # Maximum trajectories per second (must be >= 1.0, fractional values like 1.5 are supported). null or omit to disable rate limiting
 MAX_CONCURRENCY=512        # Maximum concurrent trial.run() calls allowed (must be >= 1). null or omit to disable concurrency limiting
 
-# RAY_WHEEL=<url>: run on this Ray wheel instead of the locked Ray, layered on with `uv run --with`.
-# No spaces in the requirement: Ray's uv hook rejoins the uv run arguments without quoting (ray-project/ray#68156).
-UV_WITH=()
-if [[ -n "${RAY_WHEEL:-}" ]]; then
-  UV_WITH=(--with "ray[default]@$RAY_WHEEL")
-fi
-
 # Run SkyRL command
-uv run --isolated --extra fsdp --extra harbor "${UV_WITH[@]}" -m examples.train_integrations.harbor.entrypoints.main_harbor \
+uv run --isolated --extra fsdp --extra harbor -m examples.train_integrations.harbor.entrypoints.main_harbor \
   data.train_data=$TRAIN_DATA \
   data.val_data=$EVAL_DATA \
   trainer.policy.model.path=Qwen/Qwen3-8B \
   generator.inference_engine.served_model_name=Qwen3-8B \
   harbor_trial_config.trials_dir=$TRIALS_DIR \
+  harbor_trial_config.agent.override_timeout_sec=$AGENT_TIMEOUT_SEC \
+  harbor_trial_config.environment.override_cpus=$SANDBOX_CPUS \
+  harbor_trial_config.environment.override_memory_mb=$SANDBOX_MEMORY_MB \
+  harbor_trial_config.environment.override_storage_mb=$SANDBOX_STORAGE_MB \
   trainer.export_path=$EXPORTS_DIR \
   trainer.ckpt_path=$CKPTS_DIR \
   trainer.log_path=$LOG_DIR \

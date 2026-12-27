@@ -30,9 +30,9 @@
 #                              image); RAY_SANDBOX_IMAGE is the prebuilt image
 #                              every task runs in (default python:3.12-slim), and
 #                              RAY_SANDBOX_CPUS the CPUs each sandbox reserves (default 0.25)
-#   RAY_WHEEL=<url>            run on this Ray wheel instead of the locked Ray, layered on with
-#                              `uv run --with`. SANDBOX=ray defaults to the wheel of Ray master
-#                              78e4b1f713 (the sandbox fixes, until SkyRL's pinned Ray has them)
+#   SANDBOX_CPUS, SANDBOX_MEMORY_MB, SANDBOX_STORAGE_MB   per sandbox (default 1, 1024, 1024), and
+#   AGENT_TIMEOUT_SEC          wall time per trajectory (default 1200). Harbor uses them for every task
+#                              in place of the task's own values; set one to null to use each task's own
 #   STRATEGY=fsdp|megatron     the training backend (default fsdp); megatron takes MEGATRON_TP,
 #                              MEGATRON_PP, MEGATRON_EP (default 1; e.g. 8 for an MoE such as
 #                              Qwen3-30B-A3B on 8 GPUs) and MEGATRON_ETP, and OPTIMIZER_OFFLOAD=1
@@ -54,15 +54,15 @@ cd "$REPO"
 # Knobs
 #-----------------------
 SANDBOX="${SANDBOX:-daytona}"
+SANDBOX_CPUS="${SANDBOX_CPUS:-1}"
+SANDBOX_MEMORY_MB="${SANDBOX_MEMORY_MB:-1024}"
+SANDBOX_STORAGE_MB="${SANDBOX_STORAGE_MB:-1024}"
+AGENT_TIMEOUT_SEC="${AGENT_TIMEOUT_SEC:-1200}"
 DAYTONA_KEY_FILE="${DAYTONA_KEY_FILE:-$HOME/default/daytona.key}"
 MODAL_KEY_FILE="${MODAL_KEY_FILE:-$HOME/default/model_key.key}"
 # terminus-2 runs tmux in the sandbox and apt-installs it if the image lacks it, which needs network.
 RAY_SANDBOX_IMAGE="${RAY_SANDBOX_IMAGE:-python:3.12-slim}"
 RAY_SANDBOX_CPUS="${RAY_SANDBOX_CPUS:-0.25}"
-# SANDBOX=ray: by default the job layers on the Ray master wheel with the sandbox fixes (until Ray 2.61).
-if [[ "$SANDBOX" == ray ]]; then
-  source "$REPO/examples/train_integrations/harbor/ray_sandbox_wheel.sh"
-fi
 WANDB_KEY_FILE="${WANDB_KEY_FILE:-$HOME/default/wandb_key.key}"
 GENERATOR="${GENERATOR:-skycap}"
 MODEL="${MODEL:-Qwen/Qwen3-8B}"
@@ -273,13 +273,7 @@ echo "==> experiment $EXPERIMENT in $RUN_DIR"
 # Run: the sibling recipe's settings, apart from the knobs above. The arm's own settings come
 # last so they win (DETERMINISTIC's concurrency of 1 over the recipe's 512).
 #-----------------------
-UV_WITH=()
-if [[ -n "${RAY_WHEEL:-}" ]]; then
-  # No spaces: Ray's uv hook rebuilds the worker command as " ".join(uv run args) without
-  # quoting, so "ray[default] @ <url>" would reach the workers as three args (uv: "Failed to spawn: @").
-  UV_WITH=(--with "ray[default]@$RAY_WHEEL")
-fi
-uv run --isolated --extra "$STRATEGY" "${EXTRAS[@]}" "${UV_WITH[@]}" -m "$ENTRYPOINT" \
+uv run --isolated --extra "$STRATEGY" "${EXTRAS[@]}" -m "$ENTRYPOINT" \
   data.train_data="['$SUBSET_DIR']" \
   trainer.policy.model.path="$MODEL" \
   generator.inference_engine.served_model_name="$SERVED_MODEL_NAME" \
@@ -294,6 +288,10 @@ uv run --isolated --extra "$STRATEGY" "${EXTRAS[@]}" "${UV_WITH[@]}" -m "$ENTRYP
   trainer.resume_mode=none \
   harbor_trial_config.trials_dir="$RUN_DIR/trials" \
   "${SANDBOX_ARGS[@]}" \
+  harbor_trial_config.environment.override_cpus="$SANDBOX_CPUS" \
+  harbor_trial_config.environment.override_memory_mb="$SANDBOX_MEMORY_MB" \
+  harbor_trial_config.environment.override_storage_mb="$SANDBOX_STORAGE_MB" \
+  harbor_trial_config.agent.override_timeout_sec="$AGENT_TIMEOUT_SEC" \
   harbor_trial_config.agent.kwargs.temperature="$TEMPERATURE" \
   harbor_trial_config.agent.kwargs.model_info.max_input_tokens="$MAX_MODEL_LEN" \
   harbor_trial_config.agent.kwargs.model_info.max_output_tokens="$MAX_MODEL_LEN" \

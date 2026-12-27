@@ -17,11 +17,9 @@
 #                             Daytona org is shared: keep it well under what others leave free
 #   SANDBOX=daytona|ray       where each trial's sandbox runs (default daytona). ray runs it as a gVisor sandbox on this
 #                             run's own Ray cluster (skyrl.integration.ray_sandbox): no Daytona key, owner label or
-#                             snapshots. The node needs Ray's sandbox tools (docker/Dockerfile.ray-sandbox), and Ray with the sandbox
-#                             fixes (RAY_WHEEL); each sandbox reserves RAY_SANDBOX_CPUS of the node's CPUs (default 0.25)
+#                             snapshots. The node needs Ray's sandbox tools (docker/Dockerfile.ray-sandbox);
+#                             each sandbox reserves RAY_SANDBOX_CPUS of the node's CPUs (default 0.25)
 #                             and SANDBOX_MEMORY_MB of its memory
-#   RAY_WHEEL=<url>           run on this Ray wheel instead of the locked Ray, layered on with `uv run --with`.
-#                             SANDBOX=ray defaults to the wheel of Ray master 78e4b1f713 (the sandbox fixes)
 #   SANDBOX_OWNER             required for daytona: the `owner` label on every sandbox; `run` is the experiment name
 #   SANDBOX_IDLE_MINUTES      Daytona stops a sandbox idle this long and then deletes it, so a crashed run's
 #                             sandboxes go away on their own (default 30)
@@ -68,10 +66,6 @@ case "$SANDBOX" in
   *) echo "SANDBOX must be daytona or ray, got $SANDBOX" >&2; exit 1 ;;
 esac
 RAY_SANDBOX_CPUS="${RAY_SANDBOX_CPUS:-0.25}"
-# SANDBOX=ray: by default the job layers on the Ray master wheel with the sandbox fixes (until Ray 2.61).
-if [[ "$SANDBOX" == ray ]]; then
-  source "$REPO/examples/train_integrations/harbor/ray_sandbox_wheel.sh"
-fi
 DAYTONA_KEY_FILE="${DAYTONA_KEY_FILE:-$HOME/.config/skyrl/daytona.env}"
 WANDB_KEY_FILE="${WANDB_KEY_FILE:-$HOME/default/wandb_key.key}"
 MODEL="${MODEL:-Qwen/Qwen3.5-9B}"
@@ -251,12 +245,7 @@ export RAY_enable_ray_event=0
 export RAY_enable_core_worker_ray_event_to_aggregator=0
 echo "==> experiment $EXPERIMENT in $RUN_DIR"
 
-UV_WITH=()
-if [[ -n "${RAY_WHEEL:-}" ]]; then
-  # No spaces: Ray's uv hook rejoins the uv run arguments without quoting (ray-project/ray#68156).
-  UV_WITH=(--with "ray[default]@$RAY_WHEEL")
-fi
-uv run --isolated --extra "$STRATEGY" --extra harbor --extra skycap "${UV_WITH[@]}" \
+uv run --isolated --extra "$STRATEGY" --extra harbor --extra skycap \
   -m examples.train_integrations.harbor_skycap.entrypoints.main_harbor_skycap \
   data.train_data="['$SUBSET_DIR']" \
   trainer.policy.model.path="$MODEL" \
