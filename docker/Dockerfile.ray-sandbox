@@ -1,8 +1,12 @@
 # SkyRL training image + the tools that Ray Sandboxes (ray.experimental.sandbox) need, for
 # skyrl.integration.ray_sandbox: runsc (gVisor), mkfs.erofs >= 1.7, and slirp4netns and nft
 # (only for network="public").
-# The host or pod must also allow unprivileged user namespaces (`unshare -Ur` works), and
-# give passwordless sudo or /dev/net/tun for network="public".
+# The host or pod must also allow unprivileged user namespaces and mounts inside them. Check with
+# `unshare -Urm --propagation slave true`. AppArmor can deny this: the default containerd profile denies
+# the mounts, and Ubuntu 23.10 and later restrict unprivileged user namespaces. In that case the host needs
+# an AppArmor profile that grants `userns`, or `kernel.apparmor_restrict_unprivileged_userns=0`. An
+# unconfined pod alone is not enough on such a host.
+# network="public" also needs passwordless sudo or /dev/net/tun.
 #
 # `anyscale image build` has no --build-arg and cannot build on a registered image. For Anyscale, build one
 # file: docker/Dockerfile.megatron, then this file without its `ARG BASE_IMAGE` and `FROM` lines.
