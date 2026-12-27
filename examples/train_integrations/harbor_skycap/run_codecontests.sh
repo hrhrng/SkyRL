@@ -248,24 +248,27 @@ NUM_PROMPTS="${#tasks[@]}"
 echo "==> $NUM_PROMPTS tasks x $GROUP_SIZE samples in $SUBSET_DIR"
 
 #-----------------------
-# Ray: a fresh local cluster for this run
+# Ray: a fresh local cluster for this run, unless RAY_ADDRESS names one to join
 #-----------------------
-# A workspace may already run a Ray cluster of another version, and export settings
-# (resource overrides, event export) that a local one can't use. Start clean.
-export RAY_ADDRESS=local
-if [[ -n "${RAY_OVERRIDE_RESOURCES:-}" ]]; then
-  RAY_OVERRIDE_RESOURCES="$(python3 -c '
+# RAY_ADDRESS=auto joins the running cluster, so Ray sandboxes can run on its other nodes.
+export RAY_ADDRESS="${RAY_ADDRESS:-local}"
+if [[ "$RAY_ADDRESS" == local ]]; then
+  # A workspace may already run a Ray cluster of another version, and export settings
+  # (resource overrides, event export) that a local one can't use. Start clean.
+  if [[ -n "${RAY_OVERRIDE_RESOURCES:-}" ]]; then
+    RAY_OVERRIDE_RESOURCES="$(python3 -c '
 import json, os
 resources = json.loads(os.environ["RAY_OVERRIDE_RESOURCES"])
 resources.pop("object_store_memory", None)
 print(json.dumps(resources))')"
-  export RAY_OVERRIDE_RESOURCES
+    export RAY_OVERRIDE_RESOURCES
+  fi
+  export RAY_DEFAULT_OBJECT_STORE_MAX_MEMORY_BYTES=$((32 * 1024 * 1024 * 1024))
+  export RAY_enable_ray_event=0
+  export RAY_task_events_report_interval_ms=0
+  unset RAY_enable_core_worker_ray_event_to_aggregator
+  unset RAY_DASHBOARD_AGGREGATOR_AGENT_EVENTS_EXPORT_ADDR RAY_DASHBOARD_AGGREGATOR_AGENT_PUBLISHER_MAX_RETRIES
 fi
-export RAY_DEFAULT_OBJECT_STORE_MAX_MEMORY_BYTES=$((32 * 1024 * 1024 * 1024))
-export RAY_enable_ray_event=0
-export RAY_task_events_report_interval_ms=0
-unset RAY_enable_core_worker_ray_event_to_aggregator
-unset RAY_DASHBOARD_AGGREGATOR_AGENT_EVENTS_EXPORT_ADDR RAY_DASHBOARD_AGGREGATOR_AGENT_PUBLISHER_MAX_RETRIES
 
 echo "==> experiment $EXPERIMENT in $RUN_DIR"
 

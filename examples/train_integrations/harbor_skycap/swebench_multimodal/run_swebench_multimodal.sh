@@ -238,11 +238,14 @@ for key, value in json.loads(sys.argv[1]).items():
 ' "$ENGINE_INIT_KWARGS")
 fi
 
-# A fresh local Ray cluster. Workspaces (Anyscale) export Ray event settings a local cluster can't serve:
-# it segfaults in the event aggregator about a second after ray.init.
-export RAY_ADDRESS=local
-export RAY_enable_ray_event=0
-export RAY_enable_core_worker_ray_event_to_aggregator=0
+# A fresh local Ray cluster, unless RAY_ADDRESS names one to join (RAY_ADDRESS=auto: the running cluster).
+export RAY_ADDRESS="${RAY_ADDRESS:-local}"
+if [[ "$RAY_ADDRESS" == local ]]; then
+  # Workspaces (Anyscale) export Ray event settings a local cluster can't serve: it segfaults in the event
+  # aggregator about a second after ray.init.
+  export RAY_enable_ray_event=0
+  export RAY_enable_core_worker_ray_event_to_aggregator=0
+fi
 echo "==> experiment $EXPERIMENT in $RUN_DIR"
 
 uv run --isolated --extra "$STRATEGY" --extra harbor --extra skycap \

@@ -60,7 +60,7 @@ def main() -> None:
             "it is required to truncate responses to the maximum allowed length."
         )
     initialize_ray(cfg)
-    ray.get(skyrl_entrypoint.remote(cfg))
+    ray.get(skyrl_entrypoint.options(resources=dict(cfg.controller_resources)).remote(cfg))
 
 
 if __name__ == "__main__":

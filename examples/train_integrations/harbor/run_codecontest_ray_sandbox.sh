@@ -6,6 +6,8 @@ set -ex
 #
 # Sandbox nodes advertise a custom resource so sandboxes stay off GPU nodes:
 #   ray start --address=<head> --resources='{"sandbox": 1000}'
+# Ray can also place the training controller on a sandbox node. To keep it on a GPU node, start that node with
+#   --resources='{"trainer": 1}' and add controller_resources.trainer=0.001 to this command.
 #
 # Run this on the Ray cluster, e.g. as a Ray job: with RAY_ADDRESS=local the trainer
 # starts its own one-node Ray and can't place sandboxes on the sandbox nodes.

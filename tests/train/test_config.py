@@ -266,6 +266,13 @@ def test_runtime_env_forwards_the_libfabric_shm_workaround(monkeypatch, value):
     assert env_vars.get("FI_EFA_ENABLE_SHM_TRANSFER") == value
 
 
+def test_runtime_env_forwards_the_wandb_entity(monkeypatch):
+    monkeypatch.setattr(train_utils, "peer_access_supported", lambda **_kwargs: True)
+    monkeypatch.setenv("WANDB_ENTITY", "my-team")
+
+    assert prepare_runtime_environment(example_dummy_config())["WANDB_ENTITY"] == "my-team"
+
+
 def test_runtime_env_supports_fsdp_without_megatron_configs(monkeypatch):
     monkeypatch.delenv("NVTE_FP8_BLOCK_SCALING_FP32_SCALES", raising=False)
     monkeypatch.delenv("NVTE_FP8_BLOCK_AMAX_EPSILON", raising=False)

@@ -108,6 +108,19 @@ trial in a gVisor sandbox on the run's own Ray cluster, through
 prebuilt image (`RAY_SANDBOX_IMAGE`), and each sandbox reserves `RAY_SANDBOX_CPUS`
 of the node's CPUs.
 
+To run the sandboxes on CPU nodes next to a GPU node, start each CPU node with
+`ray start --address=<head> --resources='{"sandbox": 1000}'` and the GPU node with
+`--resources='{"trainer": 1}'`. Then join that cluster and request those resources:
+
+```bash
+RAY_ADDRESS=auto SANDBOX=ray bash examples/train_integrations/harbor_skycap/run_codecontests.sh \
+  harbor_trial_config.environment.kwargs.resources.sandbox=0.001 \
+  controller_resources.trainer=0.001
+```
+
+`controller_resources` keeps the training controller and the skycap servers on the
+GPU node. Without it, Ray can place them on a CPU node.
+
 A Ray sandbox with network reaches the public internet only, not the cluster.
 For an installed agent, expose skycap at the node's address and add that
 address to the sandbox's allowlist:

@@ -1382,6 +1382,8 @@ def prepare_runtime_environment(cfg: SkyRLTrainConfig) -> dict[str, str]:
     # driver-only `UV_PROJECT_ENVIRONMENT` (e.g. from a local `.env`) would otherwise be lost and the
     # worker's `uv run` would fall back to the empty project `.venv` (-> `No module named 'megatron'`).
     for var_name in (
+        # The W&B team: without it a worker logs to the API key's default entity.
+        "WANDB_ENTITY",
         "UV_PROJECT_ENVIRONMENT",
         "UV_CACHE_DIR",
         "UV_LINK_MODE",

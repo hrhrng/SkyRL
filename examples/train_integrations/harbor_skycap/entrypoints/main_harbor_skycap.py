@@ -178,6 +178,7 @@ def start_skycap(cfg: Any, engine_url: str) -> SkycapServers:
         num_servers=cfg.skycap.num_servers,
         num_cpus_per_server=cfg.skycap.num_cpus_per_server,
         placement_strategy=cfg.skycap.placement_strategy,
+        resources_per_server=dict(cfg.controller_resources),
         record_dir=cfg.skycap.record_dir or os.path.join(cfg.trainer.export_path, "skycap"),
         ttl=cfg.skycap.ttl,
         exposure=_exposure(cfg),
@@ -299,7 +300,7 @@ def main() -> None:
     if cfg.trainer.algorithm.max_seq_len is None:
         raise ValueError("trainer.algorithm.max_seq_len must be set for Harbor training")
     initialize_ray(cfg)
-    ray.get(skyrl_entrypoint.remote(cfg))
+    ray.get(skyrl_entrypoint.options(resources=dict(cfg.controller_resources)).remote(cfg))
 
 
 if __name__ == "__main__":

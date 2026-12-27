@@ -86,6 +86,10 @@ class HarborSkyRLConfig(SkyRLTrainConfig):
 
     harbor_trial_config: Dict[str, Any] = field(default_factory=dict)
     generator: HarborGeneratorConfig = field(default_factory=HarborGeneratorConfig)
+    controller_resources: Dict[str, float] = field(default_factory=dict)
+    """Custom Ray resources the training controller also reserves (with skycap, each skycap server too), e.g.
+    ``{trainer: 0.001}``. On a cluster with separate sandbox nodes, name one that only the GPU node has: Ray can
+    otherwise place these on a sandbox node."""
 
 
 class HarborExp(BasePPOExp):
@@ -148,7 +152,7 @@ def main() -> None:
             "it is required to truncate responses to the maximum allowed length."
         )
     initialize_ray(cfg)
-    ray.get(skyrl_entrypoint.remote(cfg))
+    ray.get(skyrl_entrypoint.options(resources=dict(cfg.controller_resources)).remote(cfg))
 
 
 if __name__ == "__main__":
