@@ -14,11 +14,14 @@ Requirements:
     For network="public" they also need /dev/net/tun; the actor creates it with
     passwordless sudo if it's missing.
   * Tasks must name a prebuilt, publicly pullable image (``[environment].docker_image``
-    or the ``image`` kwarg below). Ray sandboxes cannot build Dockerfiles.
+    or the ``image`` kwarg below), or have a Dockerfile that only adds USER, RUN and WORKDIR
+    to one: Ray sandboxes cannot build Dockerfiles, so ``start`` runs those steps in each
+    sandbox (see ``_replayable_dockerfile``).
 """
 
 import asyncio
 import io
+import posixpath
 import shlex
 import tarfile
 import uuid
@@ -38,6 +41,34 @@ from skyrl.integration.ray_sandbox.actor import SANDBOX_RUNTIME_ENV, HarborSandb
 
 # Same exit code GNU ``timeout`` uses, which is what Harbor agents expect.
 _TIMEOUT_EXIT_CODE = 124
+
+
+def _replayable_dockerfile(path: Path) -> tuple[str, list[tuple[str, str]]] | None:
+    """The base image and the (instruction, value) steps of a Dockerfile that can run in a started sandbox.
+
+    None for any other Dockerfile: more than one stage, an instruction that needs a build (COPY, ENV, ...),
+    or a RUN that isn't a plain shell command.
+    """
+    if not path.exists():
+        return None
+    from dockerfile_parse import DockerfileParser
+
+    image = None
+    steps = []
+    for item in DockerfileParser(path=str(path)).structure:
+        name, value = item["instruction"], item["value"].strip()
+        if name == "COMMENT":
+            continue
+        if name == "FROM" and image is None:
+            words = [word for word in value.split() if not word.startswith("--")]
+            image = words[0]
+        elif name in ("USER", "WORKDIR") and image is not None:
+            steps.append((name, value))
+        elif name == "RUN" and image is not None and not value.startswith(("[", "--")) and "<<" not in value:
+            steps.append((name, value))
+        else:
+            return None
+    return (image, steps) if image is not None else None
 
 
 class RaySandboxEnvironment(BaseEnvironment):
@@ -93,6 +124,9 @@ class RaySandboxEnvironment(BaseEnvironment):
         kwargs.pop("sandbox_timeout_secs", None)
         # Set before super().__init__, which calls _validate_definition().
         self._image_override = image
+        self._dockerfile_image: str | None = None
+        self._dockerfile_steps: list[tuple[str, str]] = []
+        self._dockerfile_user: str | None = None
         super().__init__(*args, **kwargs)
         self._resources = resources
         self._ttl_seconds = ttl_seconds
@@ -122,17 +156,27 @@ class RaySandboxEnvironment(BaseEnvironment):
 
     @property
     def _image(self) -> str | None:
-        return self._image_override or self.task_env_config.docker_image
+        return self._image_override or self.task_env_config.docker_image or self._dockerfile_image
 
     def _validate_definition(self):
         if not self._image:
+            replay = _replayable_dockerfile(self.environment_dir / "Dockerfile")
+            if replay is not None:
+                self._dockerfile_image, self._dockerfile_steps = replay
+        if not self._image:
             raise FileNotFoundError(
                 f"{self.environment_dir}: Ray sandboxes need a prebuilt image. Set "
-                "[environment].docker_image in the task or pass `image` in "
-                "environment.kwargs."
+                "[environment].docker_image in the task, pass `image` in "
+                "environment.kwargs, or use a Dockerfile with only FROM, USER, RUN "
+                "and WORKDIR."
             )
 
     def _workdir(self) -> str | None:
+        if self._dockerfile_image:
+            # The image's own: runsc would create the task's workdir before the
+            # Dockerfile's steps run, and they may create it themselves (Tmax's
+            # link /app to /workspace if the image has no /app).
+            return None
         # The Dockerfile's WORKDIR applies with an `image` override too: it is the
         # directory the task's tests expect. Ray never builds the Dockerfile, but
         # runsc creates a missing workdir in the sandbox's writable overlay.
@@ -180,8 +224,33 @@ class RaySandboxEnvironment(BaseEnvironment):
         # The actor's __init__ creates the container; any creation error
         # surfaces here.
         await self._sb.ready.remote()
+        await self._run_dockerfile_steps()
         await self.ensure_dirs(self._mount_targets(writable_only=True))
         await self._upload_environment_dir_after_start()
+
+    async def _run_dockerfile_steps(self) -> None:
+        cwd = None
+        for name, value in self._dockerfile_steps:
+            if name == "USER":
+                self._dockerfile_user = value
+                continue
+            user = self._dockerfile_user
+            command = value
+            if name == "WORKDIR":
+                # As in Docker, root creates a missing WORKDIR.
+                cwd = posixpath.join(cwd or "/", value)
+                command, user = f"mkdir -p {shlex.quote(cwd)}", "root"
+            result = await self._sb.exec.remote(
+                ["/bin/sh", "-c", command],
+                timeout=self.task_env_config.build_timeout_sec,
+                cwd=cwd if name == "RUN" else "/",
+                user=user,
+            )
+            if result.exit_code != 0:
+                raise RuntimeError(
+                    f"Dockerfile step `{name} {value}` failed with exit code {result.exit_code}: "
+                    f"{(result.stderr or result.stdout)[-2000:]}"
+                )
 
     async def stop(self, delete: bool):
         if self._sb is None:
@@ -210,6 +279,8 @@ class RaySandboxEnvironment(BaseEnvironment):
     ) -> ExecResult:
         sb = self._require_sandbox()
         user = self._resolve_user(user)
+        if user is None:
+            user = self._dockerfile_user
         try:
             result = await sb.exec.remote(
                 command,

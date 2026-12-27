@@ -10,10 +10,13 @@ beyond Ray and the standard library: the class is pickled by value and rebuilt
 on that interpreter.
 """
 
+import contextlib
+import math
 import os
+import random
 import subprocess
 import sys
-from typing import Dict, List, Optional, Union
+from typing import Dict, Iterator, List, Optional, Union
 
 import ray
 import ray.cloudpickle
@@ -54,6 +57,27 @@ def _ensure_tun() -> None:
         )
 
 
+@contextlib.contextmanager
+def _cpu_affinity(cpus: float) -> Iterator[None]:
+    """Run the block's child processes on ``cpus`` CPUs (at least 2), picked at random.
+
+    A sandbox without a cgroup limit otherwise reports every CPU of the node, and programs size their
+    thread pools from that: ``import numpy`` fails under Tmax's 2 GiB ``ulimit -v`` on a 64-CPU node.
+    gVisor reports the CPUs its process may run on, as Ray's own cgroup limit relies on.
+    """
+    allowed = os.sched_getaffinity(0)
+    count = max(2, math.ceil(cpus))
+    if cpus <= 0 or count >= len(allowed):
+        yield
+        return
+    # 0 is the calling thread, whose children inherit it; the actor's other threads keep all CPUs.
+    os.sched_setaffinity(0, random.sample(sorted(allowed), count))
+    try:
+        yield
+    finally:
+        os.sched_setaffinity(0, allowed)
+
+
 @ray.remote
 class HarborSandbox:
     def __init__(
@@ -69,10 +93,15 @@ class HarborSandbox:
             # Ray enforces cpu and memory through a cgroup v2 subtree that the node
             # delegates to it (RAY_SANDBOX_CGROUP_PATH), and refuses them on a node
             # without one. The actor's reservation still applies either way.
-            create_kwargs.pop("cpu", None)
+            affinity = _cpu_affinity(create_kwargs.pop("cpu", 0))
             create_kwargs.pop("memory", None)
+        else:
+            affinity = contextlib.nullcontext()
         self._runtime = SandboxRuntime()
-        self._id = self._runtime.create(image=image, network=network, **create_kwargs)
+        # Before the affinity, so that unpacking the image can use every CPU.
+        self._runtime.pull_image(image, timeout_seconds=create_kwargs.get("timeout_seconds", 120.0))
+        with affinity:
+            self._id = self._runtime.create(image=image, network=network, **create_kwargs)
 
     def ready(self) -> str:
         return self._id
