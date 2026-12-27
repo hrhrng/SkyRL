@@ -4,8 +4,8 @@
 # The host or pod must also allow unprivileged user namespaces (`unshare -Ur` works), and
 # give passwordless sudo or /dev/net/tun for network="public".
 #
-# `anyscale image build` accepts only Anyscale base images. There, pass the training image as
-# registered with Anyscale: --build-arg BASE_IMAGE=anyscale/image/<name>:<version>
+# `anyscale image build` has no --build-arg and cannot build on a registered image. For Anyscale, build one
+# file: docker/Dockerfile.megatron, then this file without its `ARG BASE_IMAGE` and `FROM` lines.
 ARG BASE_IMAGE=novaskyai/skyrl-train-ray-2.61.0-py3.12-cu13.0-megatron:libfabric2.7
 FROM ${BASE_IMAGE}
 
