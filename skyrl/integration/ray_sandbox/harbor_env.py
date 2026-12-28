@@ -20,6 +20,7 @@ Requirements:
 """
 
 import asyncio
+import functools
 import io
 import posixpath
 import shlex
@@ -35,6 +36,7 @@ from harbor.environments.capabilities import (
     EnvironmentResourceCapabilities,
 )
 from harbor.environments.definition import effective_exec_cwd, parse_dockerfile_workdir
+from loguru import logger
 from ray.experimental.sandbox import DOCKER_DEFAULT_CAPABILITIES, SandboxTimeoutError
 
 from skyrl.integration.ray_sandbox.actor import SANDBOX_RUNTIME_ENV, HarborSandbox
@@ -42,12 +44,25 @@ from skyrl.integration.ray_sandbox.actor import SANDBOX_RUNTIME_ENV, HarborSandb
 # Same exit code GNU ``timeout`` uses, which is what Harbor agents expect.
 _TIMEOUT_EXIT_CODE = 124
 
+# How long ``stop`` waits for the sandbox's own cleanup before it kills the actor.
+_DELETE_TIMEOUT_SEC = 30
+
+
+@functools.lru_cache(maxsize=None)
+def _warn_once(message: str) -> None:
+    """Log a warning the first time only: every trial of a run would repeat it."""
+    logger.warning(message)
+
 
 def _replayable_dockerfile(path: Path) -> tuple[str, list[tuple[str, str]]] | None:
     """The base image and the (instruction, value) steps of a Dockerfile that can run in a started sandbox.
 
     None for any other Dockerfile: more than one stage, an instruction that needs a build (COPY, ENV, ...),
     or a RUN that isn't a plain shell command.
+
+    Prefer a prebuilt image. The steps run again in every sandbox, so a RUN whose result can change, such as
+    an unpinned ``pip install``, can give the trials of one run, or two runs, different environments. If you
+    do rely on RUN steps, pin every version they install.
     """
     if not path.exists():
         return None
@@ -112,7 +127,8 @@ class RaySandboxEnvironment(BaseEnvironment):
                 (the default) is Ray's: the public internet only. To also
                 reach a host inside the cluster, such as a model server an
                 agent in the sandbox calls, list it with the internet, e.g.
-                ``["internet", "10.0.12.34/32"]``.
+                ``["internet", "10.0.12.34:8000"]``. Name the ports: without
+                them, the sandbox reaches every port of that host, Ray's too.
             reserve_cpus: CPUs the sandbox actor reserves in Ray, if not the
                 task's cpus. An agent's sandbox idles while the model
                 generates, so a fraction such as 0.25 packs more trials onto a
@@ -163,6 +179,12 @@ class RaySandboxEnvironment(BaseEnvironment):
             replay = _replayable_dockerfile(self.environment_dir / "Dockerfile")
             if replay is not None:
                 self._dockerfile_image, self._dockerfile_steps = replay
+                if any(name == "RUN" for name, _ in self._dockerfile_steps):
+                    _warn_once(
+                        "Ray sandboxes run a task's Dockerfile RUN steps again in every sandbox, so an unpinned "
+                        "install can differ between trials and runs. Prefer a prebuilt image "
+                        "([environment].docker_image), or pin every version."
+                    )
         if not self._image:
             raise FileNotFoundError(
                 f"{self.environment_dir}: Ray sandboxes need a prebuilt image. Set "
@@ -223,7 +245,13 @@ class RaySandboxEnvironment(BaseEnvironment):
         )
         # The actor's __init__ creates the container; any creation error
         # surfaces here.
-        await self._sb.ready.remote()
+        limits_enforced = await self._sb.ready.remote()
+        if not limits_enforced and self._enforce_limits is None:
+            _warn_once(
+                "Ray sandboxes run without hard cpu and memory limits on nodes that don't set "
+                "RAY_SANDBOX_CGROUP_PATH: a task's cpu and memory only size its Ray reservation there, so a "
+                "sandbox can use more memory than its task allows. Set enforce_limits=true to fail instead."
+            )
         await self._run_dockerfile_steps()
         await self.ensure_dirs(self._mount_targets(writable_only=True))
         await self._upload_environment_dir_after_start()
@@ -256,11 +284,13 @@ class RaySandboxEnvironment(BaseEnvironment):
         if self._sb is None:
             return
         try:
-            await self._sb.delete.remote()
+            # delete waits for the actor's __init__, which may never end: Harbor also stops an environment
+            # whose start timed out, and Ray may have found no node for its actor.
+            await asyncio.wait_for(self._sb.delete.remote(), _DELETE_TIMEOUT_SEC)
         except Exception as e:
-            self.logger.warning(f"Error deleting Ray sandbox: {e}")
+            self.logger.warning(f"Error deleting Ray sandbox, killing its actor: {e!r}")
         finally:
-            # delete() only removes the container; free the actor's resources too.
+            # Frees the actor's resources, and ends the sandbox if delete didn't.
             ray.kill(self._sb)
             self._sb = None
 

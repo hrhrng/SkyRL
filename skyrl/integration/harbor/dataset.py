@@ -1,3 +1,4 @@
+import socket
 from pathlib import Path
 from typing import List
 
@@ -61,6 +62,11 @@ class HarborTaskDataset:
                 # If it's a file, treat it as a single task (files can't be valid task directories)
                 logger.warning(f"File {source_path} cannot be a valid task directory (missing instruction.md)")
 
+        if not task_paths:
+            raise ValueError(
+                f"No Harbor tasks found in {self.data_files} on node {socket.gethostname()}. The training "
+                "controller reads them, so on a cluster they must be on its node or on shared storage."
+            )
         return task_paths
 
     def _is_valid_task_directory(self, task_path: Path) -> bool:

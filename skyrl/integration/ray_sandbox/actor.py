@@ -1,8 +1,8 @@
 """Ray actor that owns one gVisor sandbox, for harbor_env.RaySandboxEnvironment.
 
-Wraps ``SandboxRuntime`` instead of using ``ray.experimental.sandbox.Sandbox`` so it
-can prepare the node before creating the sandbox (``/dev/net/tun``) and pass
-``user`` through to exec.
+Wraps ``SandboxRuntime`` instead of using ``ray.experimental.sandbox.Sandbox`` for three things
+that ``Sandbox`` in Ray 2.61 lacks: ``user`` on exec, creating ``/dev/net/tun`` in the container
+where the platform doesn't provide it, and a CPU limit on nodes without a cgroup for Ray.
 
 Runs on the node's own Python (see ``SANDBOX_RUNTIME_ENV``), not the job's uv
 environment, so sandbox nodes need only Ray. Keep this module free of imports
@@ -95,16 +95,19 @@ class HarborSandbox:
             # without one. The actor's reservation still applies either way.
             affinity = _cpu_affinity(create_kwargs.pop("cpu", 0))
             create_kwargs.pop("memory", None)
+            self._limits_enforced = False
         else:
             affinity = contextlib.nullcontext()
+            self._limits_enforced = True
         self._runtime = SandboxRuntime()
         # Before the affinity, so that unpacking the image can use every CPU.
         self._runtime.pull_image(image, timeout_seconds=create_kwargs.get("timeout_seconds", 120.0))
         with affinity:
             self._id = self._runtime.create(image=image, network=network, **create_kwargs)
 
-    def ready(self) -> str:
-        return self._id
+    def ready(self) -> bool:
+        """Whether the sandbox's cpu and memory are cgroup limits, and not only a Ray reservation."""
+        return self._limits_enforced
 
     def exec(
         self,

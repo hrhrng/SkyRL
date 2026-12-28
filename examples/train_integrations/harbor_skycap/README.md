@@ -121,13 +121,19 @@ RAY_ADDRESS=auto SANDBOX=ray bash examples/train_integrations/harbor_skycap/run_
 `controller_resources` keeps the training controller and the skycap servers on the
 GPU node. Without it, Ray can place them on a CPU node.
 
+The training controller reads the tasks and writes the run's files, so it must see
+the paths that the script prepares. Run the script on the GPU node, or set
+`DATA_ROOT` and `RUN_ROOT` to storage that the nodes share. The sandbox nodes don't
+need these files.
+
 A Ray sandbox with network reaches the public internet only, not the cluster.
-For an installed agent, expose skycap at the node's address and add that
-address to the sandbox's allowlist:
+For an installed agent, expose skycap at the node's address and add skycap's
+ports there to the sandbox's allowlist. `internet` means public addresses only.
+Server `i` listens on port `11500 + i`, so this is for two servers:
 
 ```bash
   skycap.exposure.type=external_host skycap.exposure.kwargs.host=$NODE_IP \
-  "harbor_trial_config.environment.kwargs.cidr_allowlist=[internet,$NODE_IP/32]"
+  "harbor_trial_config.environment.kwargs.cidr_allowlist=[internet,$NODE_IP:11500-11501]"
 ```
 
 ## Fully-async training

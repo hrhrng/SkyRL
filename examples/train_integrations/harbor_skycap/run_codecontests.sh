@@ -38,6 +38,9 @@
 #                              Qwen3-30B-A3B on 8 GPUs) and MEGATRON_ETP, and OPTIMIZER_OFFLOAD=1
 #                              (the default) keeps the optimizer state on the CPU, which an MoE on
 #                              one node needs: expert parameters aren't sharded across data parallel
+#   DATA_ROOT, RUN_ROOT        where the tasks and the runs go (default /tmp/harbor/data, /tmp/harbor/runs).
+#                              With RAY_ADDRESS set, the training controller must see both paths: run
+#                              this script on the controller's node, or put them on shared storage
 #   R3=1                       rollout routing replay for an MoE model: vLLM returns each token's
 #                              routed experts and Megatron replays them (needs STRATEGY=megatron)
 #
@@ -93,11 +96,11 @@ MEGATRON_ETP="${MEGATRON_ETP:-1}"
 R3="${R3:-0}"
 OPTIMIZER_OFFLOAD="${OPTIMIZER_OFFLOAD:-1}"
 
-DATA_ROOT="/tmp/harbor/data"
+DATA_ROOT="${DATA_ROOT:-/tmp/harbor/data}"
 TASKS_DIR="$DATA_ROOT/$(basename "$DATASET")"
 
 EXPERIMENT="harbor-$GENERATOR-$SANDBOX-$(python3 -c 'import uuid; print(uuid.uuid4().hex[:12])')"
-RUN_DIR="/tmp/harbor/runs/$EXPERIMENT"
+RUN_DIR="${RUN_ROOT:-/tmp/harbor/runs}/$EXPERIMENT"
 SUBSET_DIR="$RUN_DIR/tasks"
 
 case "$GENERATOR" in

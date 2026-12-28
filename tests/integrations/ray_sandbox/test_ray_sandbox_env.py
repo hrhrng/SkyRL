@@ -1,7 +1,8 @@
-"""RaySandboxEnvironment without a sandbox: replayed Dockerfiles and the CPUs a sandbox sees."""
+"""RaySandboxEnvironment without a sandbox: replayed Dockerfiles, the CPUs a sandbox sees, and stop."""
 
 import asyncio
 import os
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +11,7 @@ pytest.importorskip("harbor")
 pytest.importorskip("dockerfile_parse")
 pytest.importorskip("ray.experimental.sandbox", reason="needs Ray >= 2.61")
 
+import ray  # noqa: E402
 from harbor.models.task.config import EnvironmentConfig  # noqa: E402
 from harbor.models.trial.paths import TrialPaths  # noqa: E402
 
@@ -86,3 +88,69 @@ def test_cpu_affinity_is_set_for_the_block_only(cpus, seen):
     with actor._cpu_affinity(cpus):
         assert len(os.sched_getaffinity(0)) == (seen or len(before))
     assert os.sched_getaffinity(0) == before
+
+
+@pytest.fixture
+def warnings_seen(monkeypatch):
+    seen = []
+    monkeypatch.setattr(harbor_env.logger, "warning", seen.append)
+    harbor_env._warn_once.cache_clear()
+    yield seen
+    harbor_env._warn_once.cache_clear()
+
+
+def test_run_steps_warn_once_per_run(tmp_path, warnings_seen):
+    make_env(tmp_path, "FROM base\nWORKDIR /app\n")
+    assert warnings_seen == []
+    for _ in range(3):
+        make_env(tmp_path, TMAX)
+    assert len(warnings_seen) == 1 and "prebuilt image" in warnings_seen[0]
+
+
+@pytest.mark.parametrize("enforced, asked, warned", [(False, None, 1), (True, None, 0), (False, False, 0)])
+def test_missing_limits_warn_once_unless_asked_for(tmp_path, monkeypatch, warnings_seen, enforced, asked, warned):
+    async def ready():
+        return enforced
+
+    async def nothing(*args, **kwargs):
+        pass
+
+    sandbox = SimpleNamespace(ready=SimpleNamespace(remote=ready))
+    actor_class = SimpleNamespace(options=lambda **_: SimpleNamespace(remote=lambda **_: sandbox))
+    monkeypatch.setattr(harbor_env, "HarborSandbox", actor_class)
+    for _ in range(2):
+        env = make_env(tmp_path, "FROM base\n")
+        env._enforce_limits = asked
+        monkeypatch.setattr(env, "ensure_dirs", nothing)
+        monkeypatch.setattr(env, "_upload_environment_dir_after_start", nothing)
+        monkeypatch.setattr(env, "_mount_targets", lambda **_: [])
+        asyncio.run(env.start(force_build=False))
+    assert len(warnings_seen) == warned
+
+
+@pytest.fixture(scope="module")
+def local_ray():
+    ray.init(address="local", num_cpus=2, include_dashboard=False, object_store_memory=100 * 1024**2)
+    yield
+    ray.shutdown()
+
+
+@pytest.mark.parametrize("options, init_seconds", [({"resources": {"no_such_node": 1}}, 0), ({}, 60)])
+def test_stop_returns_when_the_sandbox_never_started(tmp_path, monkeypatch, local_ray, options, init_seconds):
+    """Harbor stops an environment whose start timed out; its actor may be unplaced or still in __init__."""
+
+    @ray.remote
+    class Stuck:
+        def __init__(self):
+            time.sleep(init_seconds)
+
+        def delete(self):
+            pass
+
+    monkeypatch.setattr(harbor_env, "_DELETE_TIMEOUT_SEC", 1)
+    env = make_env(tmp_path, "FROM base\n")
+    env._sb = sandbox = Stuck.options(**options).remote()
+    asyncio.run(asyncio.wait_for(env.stop(delete=True), 20))
+    assert env._sb is None
+    with pytest.raises(ray.exceptions.RayActorError):
+        ray.get(sandbox.delete.remote(), timeout=20)
