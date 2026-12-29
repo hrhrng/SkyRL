@@ -1100,8 +1100,8 @@ def _assert_soft_target_active_ok(result, dtype, with_spans) -> None:
     assert all(result["inactive_zero"]) and all(result["finite"]), result
     assert all(result["active_equal"]), result
     # Without spans the d-hidden GEMMs see the same d-logits; spans run them on fewer rows, which may round
-    # differently (by a bf16 ulp in the bf16 gradient).
-    bound = 0.0 if not with_spans else (1e-6 if dtype == torch.float32 else 1e-2) * result["grad_abs_max"]
+    # differently (by a bf16 ulp in the bf16 gradient; in fp32 a CPU simulation of the summation order gives 1.2e-6).
+    bound = 0.0 if not with_spans else (5e-6 if dtype == torch.float32 else 1e-2) * result["grad_abs_max"]
     assert result["grad_max_abs_diff"] <= bound, result
 
 

@@ -9,7 +9,10 @@ run inside their sandbox (mini-swe-agent, ...) reach it through
     uv run --isolated --extra fsdp --extra harbor --extra skycap \\
         -m examples.train_integrations.harbor_skycap.entrypoints.main_harbor_skycap \\
         trainer.policy.model.path=Qwen/Qwen3-8B generator.inference_engine.served_model_name=policy \\
-        generator.step_wise_trajectories=true data.train_data="['/path/to/harbor/tasks']" ...
+        generator.step_wise_trajectories=true data.train_data="['/path/to/harbor/tasks']" \\
+        trainer.eval_interval=-1 ...
+
+``trainer.eval_interval=-1`` turns eval off; to run it, see the README's Eval section.
 
 ``trainer.fully_async.enabled=true`` trains with ``FullyAsyncRayPPOTrainer`` instead of the synchronous trainer:
 generation runs on its own GPUs, one group per ``generate`` call, while earlier groups train (README, "Fully-async
@@ -27,6 +30,7 @@ from loguru import logger
 from skycap.exposure import load_exposure
 from skycap.paths import BUILTIN_RULES, load_rule
 
+from skyrl.backends.skyrl_train.inference_servers.utils import resolve_policy_model_name
 from skyrl.train.fully_async_trainer import FullyAsyncRayPPOTrainer
 from skyrl.train.trainer import RayPPOTrainer
 from skyrl.train.utils import validate_cfg
@@ -34,6 +38,7 @@ from skyrl.train.utils.utils import initialize_ray
 
 from ...harbor.entrypoints.main_harbor import (
     HarborExp,
+    HarborGeneratorConfig,
     HarborSkyRLConfig,
     load_harbor_trial_config,
 )
@@ -134,7 +139,27 @@ class SkycapConfig:
 
 
 @dataclass
+class HarborSkycapGeneratorConfig(HarborGeneratorConfig):
+    """The Harbor generator config, plus how harbor_skycap scores a trial that hit a limit."""
+
+    train_timeouts: bool = False
+    """Train a trial that hit Harbor's agent or verifier timeout at reward 0 (``AgentTimeoutError``,
+    ``VerifierTimeoutError``), instead of masking it. Off (default): an agent timeout is masked, alone or with its
+    instance (``timeout_mask_instance_fraction``), and a verifier timeout masks its instance. On: neither masks
+    anything and ``timeout_mask_instance_fraction`` no longer applies, so the model learns that running out of time
+    is failing. An agent timeout skycap captured nothing usable from still counts as a 0 in its
+    instance and trains nothing."""
+    require_submission: bool = False
+    """Score 0 a trial whose agent reports it never submitted, whatever the verifier says (Harbor grades every
+    trial). The agent reports it as a bool under ``"submitted"`` in the ``metadata`` of the Harbor ``AgentContext``
+    its ``run`` gets, which starts as ``None``: ``context.metadata = {**(context.metadata or {}), "submitted": ...}``.
+    In a multi-step task the last step's report counts. An agent that failed and reported nothing didn't submit; a
+    trial whose agent ran cleanly and reported nothing stops the run. Harbor's own agents don't report it."""
+
+
+@dataclass
 class HarborSkycapConfig(HarborSkyRLConfig):
+    generator: HarborSkycapGeneratorConfig = field(default_factory=HarborSkycapGeneratorConfig)
     skycap: SkycapConfig = field(default_factory=SkycapConfig)
 
 
@@ -150,7 +175,9 @@ def start_skycap(cfg: Any, engine_url: str) -> SkycapServers:
         "upstream_url": engine_url,
         "tokenizer": cfg.trainer.policy.model.path,
         "renderer_pool_size": cfg.skycap.renderer_pool_size,
-        "model": ie.served_model_name,
+        # Not the served name when LoRA adapters are synced: under that name the engine answers with the
+        # base model, and no update would ever reach the rollouts.
+        "model": resolve_policy_model_name(cfg),
         "max_model_len": engine_init.get("max_model_len") or cfg.trainer.algorithm.max_seq_len,
         # The trainer computes logprobs with these, so every rollout is sampled with them,
         # whatever the harness asks for.
@@ -191,6 +218,32 @@ def _require_api_key(cfg: Any) -> bool:
     """``skycap.require_api_key``, on by default whenever the servers are exposed."""
     required = cfg.skycap.require_api_key
     return cfg.skycap.exposure.type != "none" if required is None else bool(required)
+
+
+#: What skycap's servers apply to every call (``start_skycap``'s ``sampling_overrides``).
+SKYCAP_SAMPLING_FIELDS = ("temperature", "top_p", "top_k", "min_p")
+
+
+def _check_eval_sampling(cfg: Any) -> None:
+    """Raise when eval is on and ``generator.eval_sampling_params`` differ from what skycap samples with.
+
+    skycap's servers apply ``generator.sampling_params`` to every call, eval calls included, so the trainer's
+    logprobs match what was sampled.
+    """
+    if cfg.trainer.eval_interval <= 0 or not cfg.data.val_data:
+        return
+    train, evaluate = cfg.generator.sampling_params, cfg.generator.eval_sampling_params
+    different = [
+        f"{name} {getattr(evaluate, name)} vs {getattr(train, name)}"
+        for name in SKYCAP_SAMPLING_FIELDS
+        if getattr(evaluate, name) != getattr(train, name)
+    ]
+    if different:
+        raise ValueError(
+            "skycap samples every call with generator.sampling_params, eval calls included: set "
+            f"generator.eval_sampling_params to the same values ({', '.join(different)}), or turn eval off "
+            "with trainer.eval_interval=-1."
+        )
 
 
 def _exposure(cfg: Any) -> Optional[str]:
@@ -297,6 +350,7 @@ def main() -> None:
     cfg.harbor_trial_config = load_harbor_trial_config(cfg.harbor_trial_config)
     validate_cfg(cfg)
     _exposure(cfg)
+    _check_eval_sampling(cfg)
     if cfg.trainer.algorithm.max_seq_len is None:
         raise ValueError("trainer.algorithm.max_seq_len must be set for Harbor training")
     initialize_ray(cfg)
