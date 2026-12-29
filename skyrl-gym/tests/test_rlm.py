@@ -314,22 +314,14 @@ class TestPersistentREPLThreadSafetyAndTimeout:
 
         def _run_a():
             results["a"] = repl_a.execute(
-                "print('A1')\n"
-                "write_err('ERR_A1\\n')\n"
-                "sync_a()\n"
-                "print('A2')\n"
-                "FINAL_VAR('missing_a')\n"
+                "print('A1')\n" "write_err('ERR_A1\\n')\n" "sync_a()\n" "print('A2')\n" "FINAL_VAR('missing_a')\n"
             )
             a_done.set()
 
         def _run_b():
             assert a_started.wait(timeout=5)
             results["b"] = repl_b.execute(
-                "print('B1')\n"
-                "write_err('ERR_B1\\n')\n"
-                "sync_b()\n"
-                "print('B2')\n"
-                "write_err('ERR_B2\\n')\n"
+                "print('B1')\n" "write_err('ERR_B1\\n')\n" "sync_b()\n" "print('B2')\n" "write_err('ERR_B2\\n')\n"
             )
 
         outer_out = io.StringIO()
@@ -457,9 +449,7 @@ class TestPersistentREPLThreadSafetyAndTimeout:
         print("before")
         repl = PersistentREPL(lm_callback=_mock_lm_callback, subcall_fn=_child_subcall)
         res = repl.execute(
-            "print('parent_start')\n"
-            "out = rlm_query_batched(['x', 'y'])\n"
-            "print('parent_end', out)\n"
+            "print('parent_start')\n" "out = rlm_query_batched(['x', 'y'])\n" "print('parent_end', out)\n"
         )
         print("after")
 
